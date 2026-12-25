@@ -56,4 +56,4 @@ These are ideas for future projects. None has been built in this repository.
 
 - [AI Research Portfolio](https://github.com/DJ92/ai-research-portfolio)
 - [ML System Design](https://github.com/DJ92/ml-system-design)
-- [Technical notes](https://dj92.github.io/interview-notes)
+- [Technical notes](https://dj92.github.io/tech-notes)
