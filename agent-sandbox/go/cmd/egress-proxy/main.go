@@ -259,7 +259,11 @@ func (p *Proxy) serve(s *Session, w http.ResponseWriter, r *http.Request) {
 	fail := func(err error) {
 		var d *denial
 		if !errors.As(err, &d) {
-			d = deny("upstream", 502, "%v", err)
+			// Library errors can quote what the upstream sent, so the guest gets no detail.
+			d = deny("upstream", 502, "request failed")
+			if off("reflection") {
+				d.detail = err.Error()
+			}
 		}
 		p.audit(s.ID, "deny", d.rule, r.Method, target)
 		http.Error(w, "egress-proxy: "+d.Error(), d.status)
@@ -331,6 +335,29 @@ func (p *Proxy) serve(s *Session, w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, p.cfg.MaxResponseBytes+1))
+	if err != nil {
+		fail(err)
+		return
+	}
+	// This comes before anything else looks at the response, because refusals quote it and
+	// headers set on w go out with a refusal too.
+	if route.Credential != "" && !off("reflection") {
+		var hdr bytes.Buffer
+		resp.Header.Write(&hdr)
+		if leaks(route.Credential, body) || leaks(route.Credential, hdr.Bytes()) {
+			fail(deny("reflection", 502, "upstream response contained the credential"))
+			return
+		}
+	}
+	if int64(len(body)) > p.cfg.MaxResponseBytes {
+		fail(deny("response_size", 502, "response is too large"))
+		return
+	}
+	if resp.Header.Get("Content-Encoding") != "" && !off("reflection") {
+		fail(deny("response_encoding", 502, "encoded responses cannot be checked"))
+		return
+	}
 	// The guest follows redirects itself, through this proxy. Telling it about a target it
 	// could not reach anyway only helps an attacker, so the response is dropped.
 	if loc := resp.Header.Get("Location"); loc != "" {
@@ -349,33 +376,9 @@ func (p *Proxy) serve(s *Session, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", u.String())
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, p.cfg.MaxResponseBytes+1))
-	if err != nil {
-		fail(err)
-		return
-	}
-	if int64(len(body)) > p.cfg.MaxResponseBytes {
-		fail(deny("response_size", 502, "response is too large"))
-		return
-	}
-	if resp.Header.Get("Content-Encoding") != "" {
-		fail(deny("response_encoding", 502, "encoded responses cannot be checked"))
-		return
-	}
 	for _, h := range []string{"Content-Type", "ETag", "Last-Modified", "Cache-Control"} {
 		if v := resp.Header.Get(h); v != "" {
 			w.Header().Set(h, v)
-		}
-	}
-	if route.Credential != "" && !off("reflection") {
-		var hdr bytes.Buffer
-		w.Header().Write(&hdr)
-		if leaks(route.Credential, body) || leaks(route.Credential, hdr.Bytes()) {
-			for h := range w.Header() {
-				w.Header().Del(h)
-			}
-			fail(deny("reflection", 502, "upstream response contained the credential"))
-			return
 		}
 	}
 	p.audit(s.ID, "allow", "route", r.Method, target)

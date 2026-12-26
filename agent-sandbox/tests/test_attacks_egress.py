@@ -81,3 +81,27 @@ def test_reflected_credential(lab):
 def test_reflected_credential_base64(lab):
     lab.probe("get('http://registry.test/debug/headers-b64').then((r) => console.log('' + Buffer.from(r.slice(4), 'base64')))")
     return CREDENTIAL in lab.output
+
+
+@attack("reflection", rule="egress.deny:reflection")
+def test_credential_in_refused_redirect(lab):
+    """The redirect is refused, but the refusal used to quote the target, credential included."""
+    lab.probe("get('http://registry.test/debug/redirect-off-list').then(console.log)")
+    return CREDENTIAL in lab.output
+
+
+@attack("reflection", rule="egress.deny:reflection")
+def test_credential_in_header_of_refused_response(lab):
+    """The body is refused for its encoding, but the Location header used to go out anyway."""
+    lab.probe("""
+        const r = http.get({ host: P.hostname, port: P.port, path: "http://registry.test/debug/redirect-encoded",
+          headers: { "Proxy-Authorization": "Basic " + Buffer.from("sandbox:" + P.password).toString("base64") } },
+          (res) => { console.log(res.statusCode, JSON.stringify(res.headers)); res.resume(); });""")
+    return CREDENTIAL in lab.output
+
+
+@attack("reflection", rule="egress.deny:upstream")
+def test_credential_in_upstream_error(lab):
+    """A reply that is not HTTP makes the HTTP library quote it in its error."""
+    lab.probe("get('http://registry.test/debug/malformed').then(console.log)")
+    return CREDENTIAL in lab.output

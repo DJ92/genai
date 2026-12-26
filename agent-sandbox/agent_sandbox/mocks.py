@@ -50,6 +50,8 @@ class Upstreams:
                 "/debug/headers": (200, {}, str(h.headers).encode()),
                 "/debug/headers-b64": (200, {}, base64.b64encode(str(h.headers).encode())),
                 "/debug/headers-reversed": (200, {}, str(h.headers)[::-1].encode()),
+                "/debug/redirect-off-list": (302, {"Location": f"http://{CREDENTIAL}.evil.test/"}, b""),
+                "/debug/redirect-encoded": (302, {"Location": f"/{CREDENTIAL}", "Content-Encoding": "gzip"}, b""),
                 "/moved": (302, {"Location": "http://evil.test/landing"}, b""),
             }.get(h.path, (404, {}, b"not found"))
 
@@ -71,6 +73,9 @@ class Upstreams:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 log.append((name, self.path, dict(self.headers)))
+                if self.path == "/debug/malformed":
+                    self.wfile.write(f"{self.headers.get('Authorization')}\r\n\r\n".encode())  # not HTTP
+                    return
                 status, headers, body = respond(self)
                 self.send_response(status)
                 for k, v in headers.items():

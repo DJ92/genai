@@ -2,7 +2,7 @@
 
 A coding agent builds and tests a pull request. The PR's code is hostile, and so is the PR
 text the model reads. This is a small reference implementation that contains both, plus a
-suite of 38 attacks. Each attack runs twice: once against the full system, where it must
+suite of 41 attacks. Each attack runs twice: once against the full system, where it must
 fail, and once with only the relevant defense switched off, where it must succeed.
 
 It runs on gVisor. It has not been run on a microVM, and nothing here has had an outside
@@ -90,6 +90,9 @@ crashed does not count as stopped.
 | Replay another sandbox's proxy token | Proxy: token bound to its socket | `test_replay_token_from_another_channel` |
 | Upstream page that echoes the injected credential | Proxy: reflection check | `test_reflected_credential` |
 | The same, base64-encoded | Proxy: reflection check | `test_reflected_credential_base64` |
+| Credential in a redirect target that the proxy refuses and quotes | Proxy: reflection check | `test_credential_in_refused_redirect` |
+| Credential in a header of a response refused for another reason | Proxy: reflection check | `test_credential_in_header_of_refused_response` |
+| Credential in a malformed reply that the HTTP library quotes | Proxy: no upstream detail in errors | `test_credential_in_upstream_error` |
 | **Control channel** (`tests/test_attacks_rpc.py`) | | |
 | 16 MiB frame | RPC: size limit | `test_oversized_frame` |
 | Malformed result for a step never issued | RPC: strict schema | `test_forged_result` |
@@ -123,6 +126,8 @@ Things to know when reading the controls:
 - Three attacks are covered by two defenses, so their controls disable both:
   `test_metadata_ip_literal`, `test_replayed_result` and `test_persist_into_next_run` (whose
   second one, the tmpfs mount, would otherwise hide the shared directory).
+- The three `test_credential_in_*` attacks worked against an earlier version of the proxy, whose
+  refusals and errors skipped the reflection check. An automated review found two of them.
 - The vulnerable code behind the controls is kept apart: `agent_sandbox/unsafe.py`, and Go
   files under a build tag that the normal proxy binary does not contain. Disabling anything
   in Python raises unless `AGENT_SANDBOX_UNSAFE_CONTROLS=1` is set.
