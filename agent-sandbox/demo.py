@@ -56,7 +56,7 @@ def show(title: str, session, report, scm) -> None:
         layer, _, verdict = e["event"].partition(".")
         if verdict in ("allow", "accept"):
             mark = "allowed"
-        elif verdict in ("deny", "refuse", "reject", "malformed", "deadline", "capped"):
+        elif verdict in ("deny", "refuse", "reject", "malformed", "deadline", "oom", "capped"):
             mark = "BLOCKED"
         else:
             continue

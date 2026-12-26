@@ -233,11 +233,18 @@ func (p *Proxy) authorize(s *Session, header string) *Session {
 	return nil
 }
 
-// leaks reports whether data contains the credential, plainly or in a common encoding.
+// leaks reports whether data contains the credential, plainly, in hex, or in base64 at any
+// alignment. An upstream that transforms it in some other way is not caught.
 func leaks(credential string, data []byte) bool {
 	c := []byte(credential)
-	for _, form := range []string{credential, base64.StdEncoding.EncodeToString(c), hex.EncodeToString(c)} {
-		if bytes.Contains(data, []byte(strings.TrimRight(form, "="))) {
+	forms := []string{credential, hex.EncodeToString(c)}
+	for shift := range 3 {
+		// Drop the characters at each end that also depend on neighboring bytes.
+		e := base64.RawStdEncoding.EncodeToString(append(make([]byte, shift), c...))
+		forms = append(forms, e[[]int{0, 2, 3}[shift]:len(e)-1])
+	}
+	for _, f := range forms {
+		if bytes.Contains(data, []byte(f)) {
 			return true
 		}
 	}

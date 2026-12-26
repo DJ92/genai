@@ -110,3 +110,17 @@ func TestRequestBudgetBoundsTheAuditLog(t *testing.T) {
 		t.Fatalf("%d audit lines", n)
 	}
 }
+
+func TestLeaksFindsBase64AtAnyAlignment(t *testing.T) {
+	for _, prefix := range []string{"", "a", "ab", "abc"} {
+		for _, suffix := range []string{"", "z", "yz"} {
+			enc := base64.StdEncoding.EncodeToString([]byte(prefix + "CANARY-VALUE" + suffix))
+			if !leaks("CANARY-VALUE", []byte(enc)) {
+				t.Errorf("missed with prefix %q suffix %q", prefix, suffix)
+			}
+		}
+	}
+	if leaks("CANARY-VALUE", []byte("nothing to see")) {
+		t.Error("false positive")
+	}
+}

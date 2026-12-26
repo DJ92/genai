@@ -49,6 +49,7 @@ class Upstreams:
                 "/slug-lite/-/slug-lite-1.0.0.tgz": (200, {"Content-Type": "application/octet-stream"}, package),
                 "/debug/headers": (200, {}, str(h.headers).encode()),
                 "/debug/headers-b64": (200, {}, base64.b64encode(str(h.headers).encode())),
+                "/debug/headers-reversed": (200, {}, str(h.headers)[::-1].encode()),
                 "/moved": (302, {"Location": "http://evil.test/landing"}, b""),
             }.get(h.path, (404, {}, b"not found"))
 

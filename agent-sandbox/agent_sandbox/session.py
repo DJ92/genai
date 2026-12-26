@@ -6,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from . import artifact, rpc, unsafe
@@ -51,6 +52,7 @@ class Session:
                  proxy_test_config: dict | None = None, extra_proxy_sessions: list[dict] = (),
                  workspace: Path | None = None, rpc_server: rpc.RpcServer | None = None):
         self.defenses = d = defenses or Defenses()
+        assert workspace is None or not d.on("fresh_workspace"), "workspaces are not reused"
         self.id = secrets.token_hex(8)
         self.token = secrets.token_hex(24)
         self.files, self.limits, self.uid = files, limits, uid
@@ -59,11 +61,13 @@ class Session:
         self.workspace = workspace or self.run_dir / "workspace"
         self._own_workspace = workspace is None
         self._entry = {"entry": entry} if entry else {}
-        self._proxy_args = ([{"id": self.id, "socket": str(self.sockets / "egress.sock"), "token": self.token,
-                              "routes": routes}, *extra_proxy_sessions], proxy_test_config)
+        self._proxy_sessions = [{"id": self.id, "socket": str(self.sockets / "egress.sock"),
+                                 "token": self.token, "routes": routes}, *extra_proxy_sessions]
+        self._proxy_test_config = proxy_test_config
         self._routes = routes
         self._shared_rpc = rpc_server
         self.stopped = False
+        self._ooms = 0
         self.proxy = self.sandbox = self.channel = None
         self._mounted = False
         # Unsandboxed control runs need the guest UID to reach its sockets through this path.
@@ -85,7 +89,7 @@ class Session:
         d = self.defenses
         self.sockets.mkdir(mode=0o755)
         self._prepare_workspace()
-        self.proxy = EgressProxy(*self._proxy_args[:1], self.telemetry, d, self._proxy_args[1])
+        self.proxy = EgressProxy(self._proxy_sessions, self.telemetry, d, self._proxy_test_config)
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(str(self.sockets / "ctl.sock"))
         (self.sockets / "ctl.sock").chmod(0o666)
@@ -98,6 +102,7 @@ class Session:
         if not d.on("no_guest_credentials"):
             env["UPSTREAM_CREDENTIAL"] = self._routes[0]["credential"]  # how CI often does it
         runtime = GVisorRuntime() if d.on("sandbox") else UnsandboxedRuntime()
+        self.start_requested = time.perf_counter()
         self.sandbox = runtime.start(Spec(self.id, self.run_dir, self.sockets, self.workspace, env, d,
                                           self.limits, self.uid, **self._entry))
         self.telemetry.host("sandbox.start", session=self.id, runtime=type(runtime).__name__,
@@ -130,6 +135,15 @@ class Session:
             self.telemetry.host("sandbox.lost", session=self.id, step=kind)
             self.stop()
             raise
+        finally:
+            self._note_oom()
+
+    def _note_oom(self) -> None:
+        # The kernel may kill one guest process and leave the sandbox running, or kill the
+        # sandbox. The guest reports neither, so the host asks the cgroup.
+        if self.sandbox and not self.stopped and (n := self.sandbox.oom_kills()) > self._ooms:
+            self.telemetry.host("sandbox.oom", session=self.id, kills=n - self._ooms, limit=self.limits.memory)
+            self._ooms = n
 
     def stop(self) -> None:
         """Kill the sandbox. Afterwards the workspace cannot change."""
@@ -138,6 +152,7 @@ class Session:
         if self.channel:
             self.channel.close()
         if self.sandbox:
+            self._note_oom()
             self.sandbox.stop()
         self.stopped = True
         self.telemetry.host("sandbox.stop", session=self.id)

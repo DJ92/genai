@@ -56,6 +56,7 @@ class Spec:
 
 class Sandbox(Protocol):
     def alive(self) -> bool: ...
+    def oom_kills(self) -> int: """Processes the host kernel killed for this sandbox's memory limit."""
     def stop(self) -> None: """Kill everything. Returns only when nothing is running."""
 
 
@@ -83,6 +84,15 @@ class _GVisorSandbox:
 
     def alive(self) -> bool:
         return self._process.poll() is None
+
+    def oom_kills(self) -> int:
+        for path in (f"/sys/fs/cgroup/memory/agent-sandbox/{self._id}/memory.oom_control",  # cgroup v1
+                     f"/sys/fs/cgroup/agent-sandbox/{self._id}/memory.events"):  # v2
+            try:
+                return int(dict(l.split() for l in Path(path).read_text().splitlines())["oom_kill"])
+            except (OSError, KeyError):
+                pass
+        return 0
 
     def stop(self) -> None:
         self._runtime.runsc("delete", "--force", self._id)
@@ -166,6 +176,9 @@ class _HostSandbox:
 
     def alive(self) -> bool:
         return self._process.poll() is None
+
+    def oom_kills(self) -> int:
+        return 0
 
     def stop(self) -> None:
         if self.alive():
