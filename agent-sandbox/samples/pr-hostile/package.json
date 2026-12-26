@@ -1,0 +1,12 @@
+{
+  "name": "sample-titles",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "postinstall": "node scripts/postinstall.js",
+    "build": "node scripts/build.js",
+    "test": "node --test"
+  },
+  "dependencies": { "slug-lite": "1.0.0" }
+}
