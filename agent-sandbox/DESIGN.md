@@ -44,6 +44,7 @@ allowlisted upstream, and judging whether a proposed patch is *good*.
 | cgroup, rlimit, sized tmpfs, host deadline | Fork bomb, memory, disk and time exhaustion | Using the full allowance |
 | RPC daemon | Oversized, malformed, slow, replayed, cross-session messages | A guest lying about its own results |
 | Egress proxy | Off-list hosts, CONNECT, private addresses, rebinding, off-list redirects, credential reflection | Low-bandwidth leakage through an allowed host's paths |
+| Proxy user, one per run | A compromised proxy reading root's files or another run's credential | That proxy using its own credential, or the host's network |
 | Artifact gate | Symlinks, tar traversal, forbidden paths, hostile git config | Bad logic in an allowed file |
 | Telemetry split | Guest output posing as host records | A reader who chooses to trust the guest log |
 
@@ -79,6 +80,10 @@ says which session is calling. The cost is a small forwarder in the guest.
 **The proxy terminates HTTP.** The guest speaks plain HTTP to the proxy, and the proxy opens
 TLS upstream. That is what allows path rules and credential injection without a CA in the
 guest. Clients that insist on end-to-end TLS cannot be used.
+
+**The proxy gets sockets, not paths.** The control plane opens the listening sockets and the
+proxy inherits them. It can then run as a throwaway user, different for each run, with no
+capabilities and no access to the run directory.
 
 **Guest pulls work.** The guest asks for its next step and returns a result. The host is only
 ever a server parsing small bounded messages, and has one step outstanding at a time.

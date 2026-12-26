@@ -2,7 +2,7 @@
 
 A coding agent builds and tests a pull request. The PR's code is hostile, and so is the PR
 text the model reads. This is a small reference implementation that contains both, plus a
-suite of 41 attacks. Each attack runs twice: once against the full system, where it must
+suite of 44 attacks. Each attack runs twice: once against the full system, where it must
 fail, and once with only the relevant defense switched off, where it must succeed.
 
 It runs on gVisor. It has not been run on a microVM, and nothing here has had an outside
@@ -93,6 +93,10 @@ crashed does not count as stopped.
 | Credential in a redirect target that the proxy refuses and quotes | Proxy: reflection check | `test_credential_in_refused_redirect` |
 | Credential in a header of a response refused for another reason | Proxy: reflection check | `test_credential_in_header_of_refused_response` |
 | Credential in a malformed reply that the HTTP library quotes | Proxy: no upstream detail in errors | `test_credential_in_upstream_error` |
+| **A proxy already taken over** (`tests/test_attacks_proxy.py`) | | |
+| Read a root-only file on the host | Proxy runs as an unprivileged user | `test_compromised_proxy_reads_root_file` |
+| Read another run's credential from its proxy's memory | One proxy user per run | `test_compromised_proxy_reads_other_runs_credential` |
+| Kill another run's proxy | One proxy user per run | `test_compromised_proxy_kills_other_run` |
 | **Control channel** (`tests/test_attacks_rpc.py`) | | |
 | 16 MiB frame | RPC: size limit | `test_oversized_frame` |
 | Malformed result for a step never issued | RPC: strict schema | `test_forged_result` |
@@ -128,6 +132,8 @@ Things to know when reading the controls:
   second one, the tmpfs mount, would otherwise hide the shared directory).
 - The three `test_credential_in_*` attacks worked against an earlier version of the proxy, whose
   refusals and errors skipped the reflection check. An automated review found two of them.
+- The `test_compromised_proxy_*` attacks do not exploit the proxy. They start a probe with the
+  proxy's own launch wrapper and check what that process is allowed to do.
 - The vulnerable code behind the controls is kept apart: `agent_sandbox/unsafe.py`, and Go
   files under a build tag that the normal proxy binary does not contain. Disabling anything
   in Python raises unless `AGENT_SANDBOX_UNSAFE_CONTROLS=1` is set.
@@ -148,10 +154,12 @@ The first four have tests in `tests/test_known_gaps.py` that pass while the gap 
 4. **PR code has everything the run has** (`test_gap_agent_token_readable_by_pr_code`). It
    shares the guest agent's UID, so it can read the proxy token, use the proxy, or impersonate
    the agent. The design assumes this and bounds what a run can do.
-5. **The control plane and proxy run as root on the host.** They parse hostile input, so a bug
-   in either is serious. They should be separate unprivileged users.
-6. **The proxy process itself has no cgroup.** Requests, response size and concurrency are
-   limited, but its open connections are not.
+5. **The control plane runs as root on the host.** It needs root for mounts and cgroups, but it
+   also parses RPC frames and reads the workspace in Python, so a bug there is serious. Those
+   parts should move to an unprivileged process.
+6. **A compromised proxy still has the host's network and its own run's credential.** It is an
+   unprivileged process with no capabilities and at most 512 open files, but it has no memory
+   limit, syscall filter or network restriction.
 7. **The guest seccomp filter is a denylist.** It trims the guest kernel's surface. The
    boundary with the host is gVisor and gVisor's own host filter.
 

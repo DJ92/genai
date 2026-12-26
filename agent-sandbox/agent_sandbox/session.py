@@ -14,18 +14,53 @@ from .defenses import Defenses
 from .runtime import GUEST_UID, HOME, GVisorRuntime, Limits, Spec, UnsandboxedRuntime
 from .telemetry import Telemetry
 
+PROXY_OPEN_FILES = 512
+
+
+def proxy_command(run_id: str, defenses: Defenses, *argv: str) -> list[str]:
+    """Wrap the proxy so that taking it over gains little.
+
+    Every run gets its own UID, derived from the random run id. Two proxies sharing one could
+    read each other's memory, and credentials with it. The limit on open files bounds the
+    connections a guest can hold open.
+    """
+    if not defenses.on("proxy_user"):
+        return list(argv)
+    uid = 1_000_000 + int(run_id[:7], 16)
+    return ["/usr/bin/prlimit", f"--nofile={PROXY_OPEN_FILES}", "--core=0",
+            "/usr/bin/setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
+            "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", *argv]
+
+
+def _listen(path: str) -> socket.socket:
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(path)
+    os.chmod(path, 0o666)  # the guest is another UID; the directory above is root-only
+    s.listen(128)
+    return s
+
 
 class EgressProxy:
-    """The Go proxy as a child process. Credentials go in on stdin and nowhere else."""
+    """The Go proxy as an unprivileged child process.
+
+    Credentials go in on stdin and nowhere else. Listening sockets are opened here and
+    inherited, so the proxy needs no filesystem access of its own.
+    """
 
     def __init__(self, sessions: list[dict], telemetry: Telemetry, defenses: Defenses, test_config: dict | None):
         disabled = defenses.proxy_disabled()
         binary = HOME / "bin" / ("egress-proxy-unsafe" if disabled else "egress-proxy")
-        self._process = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         text=True, env={}, start_new_session=True)
-        config = {"sessions": sessions, "disable": disabled, **(test_config or {})}
+        listeners = [_listen(s["socket"]) for s in sessions]
+        self._process = subprocess.Popen(
+            proxy_command(sessions[0]["id"], defenses, str(binary)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True, env={}, cwd="/", start_new_session=True, pass_fds=[l.fileno() for l in listeners])
+        self.pid = self._process.pid
+        config = {"disable": disabled, **(test_config or {}), "sessions": [
+            {**{k: v for k, v in s.items() if k != "socket"}, "fd": l.fileno()} for s, l in zip(sessions, listeners)]}
         self._process.stdin.write(json.dumps(config) + "\n")
         self._process.stdin.flush()
+        for l in listeners:
+            l.close()
         if '"ready"' not in self._process.stdout.readline():
             raise RuntimeError("egress proxy did not start")
         self._reader = threading.Thread(target=self._relay, args=(telemetry,), daemon=True)
