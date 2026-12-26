@@ -179,6 +179,14 @@ def test_running_proxy_is_unprivileged(lab):
     assert "Max open files            512" in Path(f"/proc/{a.proxy.pid}/limits").read_text()
 
 
+def test_proxy_uid_collision_is_avoided(lab, monkeypatch):
+    """The random choice lands on a live proxy's UID; the second proxy must get another."""
+    picks = iter([7, 7, 7, 8])
+    monkeypatch.setattr("agent_sandbox.session.secrets.randbelow", lambda n: next(picks))
+    uids = [Path(f"/proc/{lab.session().proxy.pid}").stat().st_uid for _ in range(2)]
+    assert uids == [1_000_007, 1_000_008]
+
+
 def test_readme_lists_every_attack_and_gap():
     here = Path(__file__).parent
     code = "".join(p.read_text() for p in here.glob("test_attacks_*.py")) + (here / "test_known_gaps.py").read_text()

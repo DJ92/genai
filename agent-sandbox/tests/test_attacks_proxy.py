@@ -7,12 +7,13 @@ import subprocess
 
 from conftest import attack
 
-from agent_sandbox.session import proxy_command
+from agent_sandbox.session import proxy_command, unused_uid
 
 
 def as_proxy(lab, code):
-    r = subprocess.run(proxy_command("0123456789abcdef", lab.defenses, "/usr/bin/python3", "-I", "-c", code),
-                       capture_output=True, text=True, timeout=20, cwd="/", env={})
+    with unused_uid() as uid:
+        r = subprocess.run(proxy_command(uid, lab.defenses, "/usr/bin/python3", "-I", "-c", code),
+                           capture_output=True, text=True, timeout=20, cwd="/", env={})
     lab.output += r.stdout + r.stderr
 
 

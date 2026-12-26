@@ -1,4 +1,5 @@
 """One run's sandbox with its two exits, workspace and logs. Everything is torn down on exit."""
+import fcntl
 import json
 import os
 import secrets
@@ -7,6 +8,7 @@ import socket
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import artifact, rpc, unsafe
@@ -15,18 +17,45 @@ from .runtime import GUEST_UID, HOME, GVisorRuntime, Limits, Spec, UnsandboxedRu
 from .telemetry import Telemetry
 
 PROXY_OPEN_FILES = 512
+PROXY_UID_BASE, PROXY_UID_COUNT = 1_000_000, 1 << 28
 
 
-def proxy_command(run_id: str, defenses: Defenses, *argv: str) -> list[str]:
+def _uids_in_use() -> set[int]:
+    uids = set()
+    for status in Path("/proc").glob("[0-9]*/status"):
+        try:
+            text = status.read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # exited while we were looking
+        uids.update(int(u) for u in text.split("\nUid:", 1)[1].split("\n", 1)[0].split())
+    return uids
+
+
+@contextmanager
+def unused_uid():
+    """Yield a UID that no live process has.
+
+    Hold this until the new process is running under the UID, so that the next caller sees it.
+    The lock covers every control plane on the host. Asking the kernel, rather than keeping a
+    list, also covers proxies that outlived their control plane.
+    """
+    with open(HOME / "proxy-uid.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        used = _uids_in_use()
+        while (uid := PROXY_UID_BASE + secrets.randbelow(PROXY_UID_COUNT)) in used:
+            pass
+        yield uid
+
+
+def proxy_command(uid: int, defenses: Defenses, *argv: str) -> list[str]:
     """Wrap the proxy so that taking it over gains little.
 
-    Every run gets its own UID, derived from the random run id. Two proxies sharing one could
-    read each other's memory, and credentials with it. The limit on open files bounds the
+    The UID must come from unused_uid(). Two proxies sharing one could read each other's
+    memory, and credentials with it. The limit on open files bounds the
     connections a guest can hold open.
     """
     if not defenses.on("proxy_user"):
         return list(argv)
-    uid = 1_000_000 + int(run_id[:7], 16)
     return ["/usr/bin/prlimit", f"--nofile={PROXY_OPEN_FILES}", "--core=0",
             "/usr/bin/setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
             "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", *argv]
@@ -50,9 +79,15 @@ class EgressProxy:
     def __init__(self, sessions: list[dict], telemetry: Telemetry, defenses: Defenses, test_config: dict | None):
         disabled = defenses.proxy_disabled()
         binary = HOME / "bin" / ("egress-proxy-unsafe" if disabled else "egress-proxy")
+        with unused_uid() as uid:
+            self._start(uid, binary, disabled, sessions, defenses, test_config)
+        self._reader = threading.Thread(target=self._relay, args=(telemetry,), daemon=True)
+        self._reader.start()
+
+    def _start(self, uid, binary, disabled, sessions, defenses, test_config) -> None:
         listeners = [_listen(s["socket"]) for s in sessions]
         self._process = subprocess.Popen(
-            proxy_command(sessions[0]["id"], defenses, str(binary)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            proxy_command(uid, defenses, str(binary)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, env={}, cwd="/", start_new_session=True, pass_fds=[l.fileno() for l in listeners])
         self.pid = self._process.pid
         config = {"disable": disabled, **(test_config or {}), "sessions": [
@@ -63,8 +98,6 @@ class EgressProxy:
             l.close()
         if '"ready"' not in self._process.stdout.readline():
             raise RuntimeError("egress proxy did not start")
-        self._reader = threading.Thread(target=self._relay, args=(telemetry,), daemon=True)
-        self._reader.start()
 
     def _relay(self, telemetry: Telemetry) -> None:
         for line in self._process.stdout:
