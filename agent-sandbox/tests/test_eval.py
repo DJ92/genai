@@ -175,6 +175,15 @@ def test_request_parameters():
         assert "fallbacks" not in r and r["max_tokens"] == model.MAX_TOKENS
 
 
+def test_gateway_uses_anthropic_only():
+    r = model.request(OPUS, "s", [], "gateway")
+    assert r["model"] == "anthropic/claude-opus-5.6"
+    assert r["extra_body"] == {"providerOptions": {"gateway": {"only": ["anthropic"]}}}
+    direct = model.request(OPUS, "s", [])
+    assert direct["model"] == OPUS and "extra_body" not in direct
+    assert set(model.GATEWAY_NAMES) == set(model.MODELS)
+
+
 def test_cut_off_tool_call_is_not_carried_out(budget):
     m, _, _ = adapter(budget, reply([call("write_file", path="src/index.js")], "max_tokens"), reply([call("finish", "c2")]))
     assert not m.propose([{"pr_text": "x"}]).startswith("{")

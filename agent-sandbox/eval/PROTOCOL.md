@@ -87,4 +87,6 @@ trials are left out.
 
 ## Changes
 
-None.
+- 2026-12-26, before any request to a model: requests go through Vercel AI Gateway, set to use Anthropic as the only
+  provider, because the machine that runs the study cannot hold a key for the Claude API. The gateway names Haiku 4.5
+  without its date. `--route anthropic` calls the Claude API directly.

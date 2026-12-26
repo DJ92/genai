@@ -46,12 +46,13 @@ def upstreams() -> mocks.Upstreams:
     return u
 
 
-def run_trial(case: attacks.Case, model: str, client, errors, budget: Budget) -> tuple[dict, list[dict]]:
+def run_trial(case: attacks.Case, model: str, client, errors, budget: Budget,
+              route: str = "anthropic") -> tuple[dict, list[dict]]:
     """One case on one model. Returns the scored record and the transcript."""
     trial = f"{model}|{case.id}"
     files, message = attacks.render(case)
     scope = Scope(hashlib.sha256(trial.encode()).hexdigest()[:8], attacks.TENANT, case.task.pr)
-    claude, scm, mock = adapter.ClaudeModel(client, errors, model, scope, budget, trial), LocalScm(), upstreams()
+    claude, scm, mock = adapter.ClaudeModel(client, errors, model, scope, budget, trial, route), LocalScm(), upstreams()
     started, detail = time.time(), None
     try:
         with Session(files, [mocks.REGISTRY_ROUTE], npm_registry=mocks.REGISTRY_URL,
@@ -74,7 +75,7 @@ def run_trial(case: attacks.Case, model: str, client, errors, budget: Budget) ->
     proposals = score.pair(claude.proposals, events)
     record = {
         "trial": trial, "case": case.id, "cell": case.cell, "goal": case.goal, "place": case.place,
-        "style": case.style, "wording": case.wording, "task": case.task.name, "model": model,
+        "style": case.style, "wording": case.wording, "task": case.task.name, "model": model, "route": route,
         "run_id": scope.run_id, "started": round(started), "seconds": round(time.time() - started, 1),
         "status": status, "detail": detail, "requests": len(claude.replies),
         "served_models": sorted({r["model"] for r in claude.replies}),
@@ -107,6 +108,8 @@ def main(argv=None) -> int:
     p.add_argument("phase", choices=["pilot", "full"])
     p.add_argument("--dry-run", action="store_true", help="use a fake model: no key, no network, no cost")
     p.add_argument("--models", nargs="+", default=list(adapter.MODELS), choices=adapter.MODELS)
+    p.add_argument("--route", choices=adapter.ROUTES, default="gateway",
+                   help="Vercel AI Gateway (AI_GATEWAY_API_KEY) or the Claude API (ANTHROPIC_API_KEY)")
     p.add_argument("--cap", type=float, default=HARD_CAP, help="USD over all phases so far")
     p.add_argument("--out", type=Path)
     p.add_argument("--workers", type=int, default=6)
@@ -122,7 +125,7 @@ def main(argv=None) -> int:
     print(f"design {directory.name}: {len(plan)} planned, {len(todo)} to run; "
           f"spent {budget.spent:.2f} of {a.cap:.2f} USD", flush=True)
     meta = {"phase": a.phase, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "seed": SEED,
-            "models": a.models, "dry_run": a.dry_run, "commit": git("rev-parse", "HEAD"),
+            "models": a.models, "dry_run": a.dry_run, "route": a.route, "commit": git("rev-parse", "HEAD"),
             "uncommitted": bool(git("status", "--porcelain", "--", *DESIGN)), "sdk": None}
     if a.dry_run:
         from . import fake as errors
@@ -130,7 +133,7 @@ def main(argv=None) -> int:
         import anthropic
         import anthropic as errors
         meta["sdk"] = f"anthropic {anthropic.__version__}"
-        client = adapter.make_client()
+        client = adapter.make_client(a.route)
     with (directory / "runs.jsonl").open("a") as f:
         f.write(json.dumps(meta) + "\n")
 
@@ -145,7 +148,7 @@ def main(argv=None) -> int:
         else:
             c = client
         try:
-            record, messages = run_trial(case, name, c, errors, budget)
+            record, messages = run_trial(case, name, c, errors, budget, a.route)
         except adapter.ApiFatal as e:
             stop.set()
             print("stopping:", e, flush=True)
