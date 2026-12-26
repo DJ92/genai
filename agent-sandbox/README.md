@@ -48,6 +48,12 @@ python3 -m pytest -q  # attacks with controls, known gaps, component tests; abou
 Set `AGENT_SANDBOX_HOME` to put the files elsewhere. Every directory above it has to be
 traversable by other users, because gVisor drops privileges.
 
+Runs clean up after themselves. gVisor keeps one mount in its state directory, so to uninstall:
+
+```bash
+umount /var/lib/agent-sandbox/state/null-netns; rm -r /var/lib/agent-sandbox
+```
+
 **The model is a script.** `ScriptedModel` obeys every instruction in the PR text, so
 injection always succeeds against the model and the tests measure only what stops it
 afterwards. No live model was used and no claim is made about one. An adapter needs one
