@@ -1,8 +1,18 @@
 # GenAI Systems
 
-GenAI platform and retrieval projects with runnable code and tests.
+Agent security, GenAI platform, and retrieval projects with runnable code and tests.
 
 ## Projects
+
+### [Agent Sandbox](agent-sandbox/)
+
+A coding agent that builds and tests untrusted pull requests, contained.
+
+- PR code runs in gVisor with no network interface, a read-only system, and resource limits
+- A default-deny policy checks every action, and an egress proxy holds the credentials
+- 49 attacks, each run with its defense on (must fail) and off (must succeed)
+
+The model is a script that obeys every injected instruction. There is no microVM backend and no outside security review.
 
 ### [Sovereign Agent Platform](sovereign-agent-platform/)
 
@@ -30,6 +40,10 @@ Install PyTorch, NumPy, and PyYAML along with the services' dependencies, then r
 
 ```bash
 cd sovereign-agent-platform && ./scripts/run_tests.sh
+```
+
+```bash
+cd agent-sandbox && sudo ./setup.sh && sudo python3 -m pytest -q  # x86_64 Linux; see its README
 ```
 
 ```bash
