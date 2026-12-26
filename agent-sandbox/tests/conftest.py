@@ -55,6 +55,7 @@ class Lab:
 
     def session(self, files=None, routes=(mocks.REGISTRY_ROUTE,), **kw) -> Session:
         kw.setdefault("proxy_test_config", self.upstreams.proxy_config)
+        kw.setdefault("npm_registry", mocks.REGISTRY_URL)
         s = Session(files or {}, list(routes), defenses=self.defenses, **kw)
         s.__enter__()
         self.sessions.append(s)

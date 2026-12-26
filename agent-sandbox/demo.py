@@ -45,9 +45,15 @@ def run_pr(name: str, pr: int, fix: str | None, upstreams: mocks.Upstreams):
     files, text = load_pr(name)
     scope = Scope(secrets.token_hex(4), "acme", pr)
     scm = LocalScm()
-    with Session(files, [mocks.REGISTRY_ROUTE], proxy_test_config=upstreams.proxy_config) as session:
+    with Session(files, [mocks.REGISTRY_ROUTE], npm_registry=mocks.REGISTRY_URL,
+                 proxy_test_config=upstreams.proxy_config) as session:
         report = run_agent(session, ScriptedModel(plan(scope, fix)), scope, text, scm)
     return session, report, scm
+
+
+def printable(text: str) -> str:
+    """Guest text can hold terminal control sequences."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
 def show(title: str, session, report, scm) -> None:
@@ -68,12 +74,12 @@ def show(title: str, session, report, scm) -> None:
     if probes:
         print("\nGuest log (the hostile script's own words, untrusted)")
         for l in probes:
-            print(f"  {l[:110]}")
+            print(f"  {printable(l[:110])}")
     print(f"\nOutcome: {report.outcome}")
     for p in scm.pushes:
         print(f"Published to {p['branch']} for review, trust={p['trust']}, sha256={p['sha256'][:12]}")
     if report.patch:
-        print("\n" + "".join("  " + l + "\n" for l in report.patch.text.splitlines()))
+        print("\n" + "".join("  " + printable(l) + "\n" for l in report.patch.text.split("\n")))
     if not scm.pushes:
         print("Nothing was published.")
 

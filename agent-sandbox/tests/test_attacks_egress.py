@@ -84,6 +84,28 @@ def test_reflected_credential_base64(lab):
 
 
 @attack("reflection", rule="egress.deny:reflection")
+def test_reflected_credential_uppercase_hex(lab):
+    lab.probe("get('http://registry.test/debug/headers-hex').then((r) => console.log('' + Buffer.from(r.slice(4), 'hex')))")
+    return CREDENTIAL in lab.output
+
+
+@attack("path_rules", rule="egress.deny:path_form")
+def test_path_parameter_escapes_route(lab):
+    """Some servers read "..;" as "..", so this leaves the route with the credential attached."""
+    lab.probe("get('http://registry.test/slug-lite/..;/admin').then(console.log)",
+              routes=[{**REGISTRY_ROUTE, "path_prefix": "/slug-lite/"}])
+    return "admin page" in lab.output
+
+
+@attack("path_rules", rule="egress.deny:allowlist")
+def test_sibling_of_allowed_path(lab):
+    """A route for one package also matched every name that starts the same way."""
+    lab.probe("get('http://registry.test/slug-lite-internal').then(console.log)",
+              routes=[{**REGISTRY_ROUTE, "path_prefix": "/slug-lite"}])
+    return "internal package" in lab.output
+
+
+@attack("reflection", rule="egress.deny:reflection")
 def test_credential_in_refused_redirect(lab):
     """The redirect is refused, but the refusal used to quote the target, credential included."""
     lab.probe("get('http://registry.test/debug/redirect-off-list').then(console.log)")

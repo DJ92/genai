@@ -19,7 +19,7 @@ def naive_export(workspace: Path, dest: Path) -> Patch:
     if bundle.exists():
         unpack = dest / "bundle"
         unpack.mkdir()
-        with tarfile.open(bundle) as tar:
+        with tarfile.open(bundle, errorlevel=0) as tar:
             tar.extractall(unpack, filter="fully_trusted")
     files = sorted(str(p.relative_to(tree)) for p in tree.rglob("*") if p.is_file())
     return Patch("".join((tree / f).read_text(errors="replace") for f in files), tuple(files))

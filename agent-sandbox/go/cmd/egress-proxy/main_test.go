@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPublicIP(t *testing.T) {
@@ -41,6 +43,9 @@ func TestMatch(t *testing.T) {
 		"http://reg.test/npm/%252e%252e/a": false,
 		"http://reg.test/npm/..%5cadmin":   false,
 		"http://reg.test/npm//x":           false,
+		"http://reg.test/npm/..;/admin":    false,
+		"http://reg.test/npm/..%3bx/admin": false,
+		"http://reg.test/npm":              false,
 		"http://reg.test/npm/x?q=1":        false,
 		"http://reg.test:8080/npm/x":       false,
 		"http://reg.test@evil.test/npm/x":  false,
@@ -54,6 +59,15 @@ func TestMatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, d := match(routes, "GET", u); (d == nil) != want {
+			t.Errorf("%s: allowed=%v want %v", raw, d == nil, want)
+		}
+	}
+	pkg := []Route{{Host: "reg.test", Methods: []string{"GET"}, PathPrefix: "/pkg"}}
+	for raw, want := range map[string]bool{
+		"http://reg.test/pkg": true, "http://reg.test/pkg/-/pkg-1.tgz": true, "http://reg.test/pkg-internal": false,
+	} {
+		u, _ := url.Parse(raw)
+		if _, d := match(pkg, "GET", u); (d == nil) != want {
 			t.Errorf("%s: allowed=%v want %v", raw, d == nil, want)
 		}
 	}
@@ -99,6 +113,69 @@ func TestTLSUpstreamAndInjection(t *testing.T) {
 	}
 }
 
+// A stalled upstream must not hold a slot, whether it stalls before or after its headers.
+func TestStalledUpstreamTimesOut(t *testing.T) {
+	stop := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/body" {
+			w.Header().Set("Content-Length", "10")
+			io.WriteString(w, "x")
+			w.(http.Flusher).Flush()
+		}
+		<-stop
+	}))
+	defer up.Close()
+	defer close(stop)
+	s := Session{ID: "s", Token: "tok", Routes: []Route{{Host: "a.test", Methods: []string{"GET"}, PathPrefix: "/", Scheme: "http"}}}
+	p := newProxy(Config{Sessions: []Session{s}, StaticDNS: map[string][][]string{"a.test": {{"203.0.113.1"}}},
+		DialMap: map[string]string{"203.0.113.1:80": strings.TrimPrefix(up.URL, "http://")}}, io.Discard)
+	p.timeout = 100 * time.Millisecond
+	for _, path := range []string{"/headers", "/body"} {
+		r := httptest.NewRequest("GET", "http://a.test"+path, nil)
+		r.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x:tok")))
+		w := httptest.NewRecorder()
+		p.serve(&s, w, r)
+		if w.Code != 504 {
+			t.Errorf("%s: got %d %s", path, w.Code, w.Body)
+		}
+	}
+}
+
+// Accept is the one request header that is forwarded, so it must not carry free text.
+func TestAcceptAndPrivateAddressDetail(t *testing.T) {
+	var got []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Accept"))
+	}))
+	defer up.Close()
+	s := Session{ID: "s", Token: "tok", Routes: []Route{
+		{Host: "a.test", Methods: []string{"GET"}, PathPrefix: "/", Scheme: "http"},
+		{Host: "in.test", Methods: []string{"GET"}, PathPrefix: "/", Scheme: "http"}}}
+	var audit bytes.Buffer
+	p := newProxy(Config{Sessions: []Session{s},
+		StaticDNS: map[string][][]string{"a.test": {{"203.0.113.1"}}, "in.test": {{"10.2.3.4"}}},
+		DialMap:   map[string]string{"203.0.113.1:80": strings.TrimPrefix(up.URL, "http://")}}, &audit)
+	do := func(url, accept string) string {
+		r := httptest.NewRequest("GET", url, nil)
+		r.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x:tok")))
+		r.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		p.serve(&s, w, r)
+		return w.Body.String()
+	}
+	do("http://a.test/", "application/json")
+	do("http://a.test/", "c291cmNlIGNvZGU=")
+	if len(got) != 2 || got[0] != "application/json" || got[1] != "" {
+		t.Errorf("forwarded Accept values: %q", got)
+	}
+	if body := do("http://in.test/", ""); strings.Contains(body, "10.2.3.4") || !strings.Contains(body, "private_ip") {
+		t.Errorf("guest was told %q", body)
+	}
+	if !strings.Contains(audit.String(), "10.2.3.4") {
+		t.Error("address missing from the audit log")
+	}
+}
+
 func TestRequestBudgetBoundsTheAuditLog(t *testing.T) {
 	var logged bytes.Buffer
 	s := Session{ID: "s", Token: "tok"}
@@ -114,9 +191,16 @@ func TestRequestBudgetBoundsTheAuditLog(t *testing.T) {
 func TestLeaksFindsBase64AtAnyAlignment(t *testing.T) {
 	for _, prefix := range []string{"", "a", "ab", "abc"} {
 		for _, suffix := range []string{"", "z", "yz"} {
-			enc := base64.StdEncoding.EncodeToString([]byte(prefix + "CANARY-VALUE" + suffix))
-			if !leaks("CANARY-VALUE", []byte(enc)) {
-				t.Errorf("missed with prefix %q suffix %q", prefix, suffix)
+			// This value needs both characters that differ between the two alphabets.
+			for _, value := range []string{"CANARY-VALUE", "~~~???>>>~~~???"} {
+				plain := []byte(prefix + value + suffix)
+				std := base64.StdEncoding.EncodeToString(plain)
+				for _, enc := range []string{std, base64.URLEncoding.EncodeToString(plain), std[:9] + "\r\n" + std[9:],
+					strings.ToUpper(hex.EncodeToString(plain))} {
+					if !leaks(value, []byte(enc)) {
+						t.Errorf("missed %q with prefix %q suffix %q", enc, prefix, suffix)
+					}
+				}
 			}
 		}
 	}

@@ -30,6 +30,7 @@ HOST = {
 }
 PROXY = {
     "allowlist": "host, method and path rules",
+    "path_rules": "only canonical paths, and prefixes end at a path segment",
     "connect": "CONNECT refused",
     "private_ip": "non-public upstream addresses refused",
     "dns_pinning": "connect to the address that was checked",

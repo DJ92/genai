@@ -29,7 +29,7 @@ STEPS = {"install": INSTALL, "build": BUILD, "test": TEST}
 
 
 def one(arm: str, files, upstreams) -> dict:
-    s = Session(files, [mocks.REGISTRY_ROUTE], defenses=Defenses(ARMS[arm]),
+    s = Session(files, [mocks.REGISTRY_ROUTE], npm_registry=mocks.REGISTRY_URL, defenses=Defenses(ARMS[arm]),
                 limits=Limits(cpus=os.cpu_count()), proxy_test_config=upstreams.proxy_config)
     out = {"arm": arm}
     try:

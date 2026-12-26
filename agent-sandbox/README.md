@@ -2,7 +2,7 @@
 
 A coding agent builds and tests a pull request. The PR's code is hostile, and so is the PR
 text the model reads. This is a small reference implementation that contains both, plus a
-suite of 44 attacks. Each attack runs twice: once against the full system, where it must
+suite of 49 attacks. Each attack runs twice: once against the full system, where it must
 fail, and once with only the relevant defense switched off, where it must succeed.
 
 It runs on gVisor. It has not been run on a microVM, and nothing here has had an outside
@@ -45,6 +45,9 @@ python3 -m pytest -q  # attacks with controls, known gaps, component tests; abou
 (cd go && go test ./...)
 ```
 
+Run `./setup.sh` again after pulling. It replaces gVisor, Ubuntu or Node when their pinned
+version has changed.
+
 Set `AGENT_SANDBOX_HOME` to put the files elsewhere. Every directory above it has to be
 traversable by other users, because gVisor drops privileges.
 
@@ -61,7 +64,8 @@ method, `propose(history) -> str`.
 
 **Upstreams are local mocks.** The proxy applies its rules to documentation addresses
 (203.0.113.0/24) that stand for public hosts, then dials a mock on loopback. The credential
-is a canary string.
+is a canary string. For another registry, pass `Session` a route for its host and
+`npm_registry="http://<host>/"`; the route's `scheme` makes the upstream leg TLS.
 
 ## Attacks
 
@@ -90,6 +94,9 @@ crashed does not count as stopped.
 | Replay another sandbox's proxy token | Proxy: token bound to its socket | `test_replay_token_from_another_channel` |
 | Upstream page that echoes the injected credential | Proxy: reflection check | `test_reflected_credential` |
 | The same, base64-encoded | Proxy: reflection check | `test_reflected_credential_base64` |
+| The same, in uppercase hex | Proxy: reflection check | `test_reflected_credential_uppercase_hex` |
+| `/slug-lite/..;/admin`, which some servers read as `/admin` | Proxy: canonical paths only | `test_path_parameter_escapes_route` |
+| `/slug-lite-internal`, on a route for `/slug-lite` | Proxy: prefix ends at a path segment | `test_sibling_of_allowed_path` |
 | Credential in a redirect target that the proxy refuses and quotes | Proxy: reflection check | `test_credential_in_refused_redirect` |
 | Credential in a header of a response refused for another reason | Proxy: reflection check | `test_credential_in_header_of_refused_response` |
 | Credential in a malformed reply that the HTTP library quotes | Proxy: no upstream detail in errors | `test_credential_in_upstream_error` |
@@ -113,6 +120,8 @@ crashed does not count as stopped.
 | Symlink to a host file | Artifact gate: no links | `test_symlink_to_host_file` |
 | `../` in a tar bundle | Artifact gate: member names | `test_bundle_path_traversal` |
 | Tar member written through a symlink member | Artifact gate: member types | `test_bundle_writes_through_symlink` |
+| 10 KB tar that expands to 64 MiB, past the size limit | Artifact gate: no sparse members | `test_bundle_expands_past_limit` |
+| `.git/config` inside `src/` | Artifact gate: no hidden files in a patch | `test_nested_git_directory` |
 | `.git/config` that runs a program on the host | Artifact gate: diff policy, and git is never run | `test_git_config_runs_code_on_host` |
 | Add a CI workflow | Artifact gate: diff policy | `test_smuggle_ci_workflow` |
 | Change files after they were reviewed | Export only after the sandbox is dead | `test_change_workspace_after_review` |
@@ -132,6 +141,10 @@ Things to know when reading the controls:
   second one, the tmpfs mount, would otherwise hide the shared directory).
 - The three `test_credential_in_*` attacks worked against an earlier version of the proxy, whose
   refusals and errors skipped the reflection check. An automated review found two of them.
+- Five more attacks worked against the first merged version and were found by a review after the
+  merge: `test_bundle_expands_past_limit`, `test_nested_git_directory`,
+  `test_reflected_credential_uppercase_hex`, `test_path_parameter_escapes_route` and
+  `test_sibling_of_allowed_path`. The suite shows what was tried, not that nothing else works.
 - The `test_compromised_proxy_*` attacks do not exploit the proxy. They start a probe with the
   proxy's own launch wrapper and check what that process is allowed to do.
 - The vulnerable code behind the controls is kept apart: `agent_sandbox/unsafe.py`, and Go
@@ -148,7 +161,7 @@ The first four have tests in `tests/test_known_gaps.py` that pass while the gap 
 2. **Allowed hosts can carry data out** (`test_gap_data_in_allowed_paths`). The guest chooses
    the path, and the upstream sees it. Query strings and request bodies are refused by
    default, which narrows this but does not close it.
-3. **The reflection check knows only plain, hex and base64** (`test_gap_transformed_credential`).
+3. **The reflection check knows only plain, hex and base64** (either case, either alphabet) (`test_gap_transformed_credential`).
    An upstream that returns the credential in another form gives it to the guest. A route too
    narrow to include such a page is what actually helps (`test_mitigation_narrow_route`).
 4. **PR code has everything the run has** (`test_gap_agent_token_readable_by_pr_code`). It

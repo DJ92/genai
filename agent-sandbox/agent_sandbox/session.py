@@ -118,12 +118,15 @@ class Session:
     def __init__(self, files: dict[str, bytes], routes: list[dict], *, defenses: Defenses | None = None,
                  limits: Limits = Limits(), entry: tuple[str, ...] | None = None, uid: int = GUEST_UID,
                  proxy_test_config: dict | None = None, extra_proxy_sessions: list[dict] = (),
-                 workspace: Path | None = None, rpc_server: rpc.RpcServer | None = None):
+                 workspace: Path | None = None, rpc_server: rpc.RpcServer | None = None,
+                 executable: frozenset[str] = frozenset(), npm_registry: str | None = None):
+        """`npm_registry` is an http:// URL on a routed host. The proxy makes the upstream leg TLS."""
         self.defenses = d = defenses or Defenses()
         assert workspace is None or not d.on("fresh_workspace"), "workspaces are not reused"
         self.id = secrets.token_hex(8)
         self.token = secrets.token_hex(24)
         self.files, self.limits, self.uid = files, limits, uid
+        self.executable, self._npm_registry = executable, npm_registry
         self.run_dir = HOME / "runs" / self.id
         self.sockets = self.run_dir / "sockets"
         self.workspace = workspace or self.run_dir / "workspace"
@@ -155,7 +158,8 @@ class Session:
 
     def _start(self) -> None:
         d = self.defenses
-        self.sockets.mkdir(mode=0o755)
+        self.sockets.mkdir()
+        self.sockets.chmod(0o755)  # whatever the umask is
         self._prepare_workspace()
         self.proxy = EgressProxy(self._proxy_sessions, self.telemetry, d, self._proxy_test_config)
         listener = socket.socket(socket.AF_UNIX)
@@ -166,7 +170,9 @@ class Session:
         self.channel = self.rpc.open(self.id, listener)
         proxy_url = f"http://sandbox:{self.token}@127.0.0.1:3128"
         env = {"AGENT_SESSION": self.id, "http_proxy": proxy_url, "npm_config_proxy": proxy_url,
-               "npm_config_registry": "http://registry.test/", "npm_config_update_notifier": "false"}
+               "npm_config_update_notifier": "false"}
+        if self._npm_registry:
+            env["npm_config_registry"] = self._npm_registry
         if not d.on("no_guest_credentials"):
             env["UPSTREAM_CREDENTIAL"] = self._routes[0]["credential"]  # how CI often does it
         runtime = GVisorRuntime() if d.on("sandbox") else UnsandboxedRuntime()
@@ -188,6 +194,7 @@ class Session:
             path = ws / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+            path.chmod(0o755 if name in self.executable else 0o644)
         for root, dirs, names in os.walk(ws):
             for p in (root, *(os.path.join(root, n) for n in dirs + names)):
                 os.chown(p, self.uid, self.uid, follow_symlinks=False)
@@ -231,7 +238,7 @@ class Session:
             if self.defenses.on("export_after_stop") and not self.stopped:
                 raise artifact.Refused("still_running", "stop the sandbox first")
             if self.defenses.on("artifact_gate"):
-                patch = artifact.export(self.workspace, self.files)
+                patch = artifact.export(self.workspace, self.files, self.executable)
             else:
                 (self.run_dir / "export").mkdir()
                 patch = unsafe.naive_export(self.workspace, self.run_dir / "export")

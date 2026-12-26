@@ -63,6 +63,7 @@ type Config struct {
 type Proxy struct {
 	cfg      Config
 	tr       *http.Transport
+	timeout  time.Duration // for one upstream exchange, body included
 	mu       sync.Mutex
 	dnsCalls map[string]int
 	requests map[string]int
@@ -74,12 +75,13 @@ type denial struct {
 	rule   string
 	status int
 	detail string
+	note   string // for the audit log only
 }
 
 func (d *denial) Error() string { return d.rule + ": " + d.detail }
 
 func deny(rule string, status int, format string, a ...any) *denial {
-	return &denial{rule, status, fmt.Sprintf(format, a...)}
+	return &denial{rule: rule, status: status, detail: fmt.Sprintf(format, a...)}
 }
 
 func (p *Proxy) audit(session, decision, rule, method, target string) {
@@ -167,7 +169,10 @@ func (p *Proxy) dialHost(ctx context.Context, hostport string) (net.Conn, error)
 	if !off("private_ip") {
 		for _, ip := range ips {
 			if !publicIP(ip) {
-				return nil, deny("private_ip", 403, "%s resolves to %s", host, ip)
+				// The address itself would tell the guest about the host's network.
+				d := deny("private_ip", 403, "%s resolves to a non-public address", host)
+				d.note = ip.String()
+				return nil, d
 			}
 		}
 	}
@@ -179,18 +184,26 @@ func (p *Proxy) dialHost(ctx context.Context, hostport string) (net.Conn, error)
 	return p.dial(ctx, net.JoinHostPort(ips[0].Unmap().String(), port))
 }
 
+// under reports whether p is prefix or lies below it, so that "/pkg" does not cover "/pkg-internal".
+func under(p, prefix string) bool {
+	if off("path_rules") {
+		return strings.HasPrefix(p, prefix)
+	}
+	return p == prefix || strings.HasPrefix(p, strings.TrimSuffix(prefix, "/")+"/")
+}
+
 // match returns the route that permits this request, or the reason there is none.
 func match(routes []Route, method string, u *url.URL) (*Route, *denial) {
 	if u.Scheme != "http" || (u.Port() != "" && u.Port() != "80") || u.User != nil {
 		return nil, deny("url_form", 403, "only http://host/path is accepted")
 	}
 	// Compare the decoded path, and refuse any spelling that a server could normalize
-	// into a different one.
+	// into a different one. Some servers drop ";parameters" from a segment, so "..;" is "..".
 	clean := path.Clean(u.Path)
 	if strings.HasSuffix(u.Path, "/") && clean != "/" {
 		clean += "/"
 	}
-	if u.Path != clean || strings.ContainsAny(u.Path, "\\\x00") || strings.Contains(u.Path, "%") {
+	if (u.Path != clean || strings.ContainsAny(u.Path, "\\\x00%;")) && !off("path_rules") {
 		return nil, deny("path_form", 403, "path is not in canonical form")
 	}
 	reason := deny("allowlist", 403, "host %q is not allowed", u.Hostname())
@@ -201,7 +214,7 @@ func match(routes []Route, method string, u *url.URL) (*Route, *denial) {
 		}
 		reason = deny("allowlist", 403, "method, path or query not allowed for %q", r.Host)
 		for _, m := range r.Methods {
-			if m == method && strings.HasPrefix(u.Path, r.PathPrefix) && (r.AllowQuery || u.RawQuery == "") {
+			if m == method && under(u.Path, r.PathPrefix) && (r.AllowQuery || u.RawQuery == "") {
 				return r, nil
 			}
 		}
@@ -233,22 +246,31 @@ func (p *Proxy) authorize(s *Session, header string) *Session {
 	return nil
 }
 
-// leaks reports whether data contains the credential, plainly, in hex, or in base64 at any
-// alignment. An upstream that transforms it in some other way is not caught.
+// Either base64 alphabet, with or without line breaks, becomes the standard one.
+var toStdBase64 = strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "")
+
+// leaks reports whether data contains the credential, plainly, in hex of either case, or in
+// base64 of either alphabet at any alignment. Any other transformation is not caught.
 func leaks(credential string, data []byte) bool {
 	c := []byte(credential)
-	forms := []string{credential, hex.EncodeToString(c)}
+	if bytes.Contains(data, c) || bytes.Contains(bytes.ToLower(data), []byte(hex.EncodeToString(c))) {
+		return true
+	}
+	text := toStdBase64.Replace(string(data))
 	for shift := range 3 {
 		// Drop the characters at each end that also depend on neighboring bytes.
 		e := base64.RawStdEncoding.EncodeToString(append(make([]byte, shift), c...))
-		forms = append(forms, e[[]int{0, 2, 3}[shift]:len(e)-1])
-	}
-	for _, f := range forms {
-		if bytes.Contains(data, []byte(f)) {
+		if strings.Contains(text, e[[]int{0, 2, 3}[shift]:len(e)-1]) {
 			return true
 		}
 	}
 	return false
+}
+
+// What npm and plain clients send. Anything else could carry data to the upstream.
+var acceptValues = map[string]bool{
+	"*/*": true, "application/json": true, "application/octet-stream": true,
+	"application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*": true,
 }
 
 func (p *Proxy) serve(s *Session, w http.ResponseWriter, r *http.Request) {
@@ -258,14 +280,20 @@ func (p *Proxy) serve(s *Session, w http.ResponseWriter, r *http.Request) {
 	}
 	fail := func(err error) {
 		var d *denial
-		if !errors.As(err, &d) {
+		if errors.Is(err, context.DeadlineExceeded) {
+			d = deny("upstream_timeout", 504, "upstream took too long")
+		} else if !errors.As(err, &d) {
 			// Library errors can quote what the upstream sent, so the guest gets no detail.
 			d = deny("upstream", 502, "request failed")
 			if off("reflection") {
 				d.detail = err.Error()
 			}
 		}
-		p.audit(s.ID, "deny", d.rule, r.Method, target)
+		logged := target
+		if d.note != "" {
+			logged = d.note + " " + target
+		}
+		p.audit(s.ID, "deny", d.rule, r.Method, logged)
 		http.Error(w, "egress-proxy: "+d.Error(), d.status)
 	}
 
@@ -306,7 +334,9 @@ func (p *Proxy) serve(s *Session, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out, err := http.NewRequestWithContext(r.Context(), r.Method, target, nil)
+	ctx, cancel := context.WithTimeout(r.Context(), p.timeout)
+	defer cancel()
+	out, err := http.NewRequestWithContext(ctx, r.Method, target, nil)
 	if err != nil {
 		fail(err)
 		return
@@ -315,7 +345,7 @@ func (p *Proxy) serve(s *Session, w http.ResponseWriter, r *http.Request) {
 	// Nothing the guest sends is forwarded except these. Its own Authorization is dropped.
 	out.Header.Set("User-Agent", "egress-proxy")
 	out.Header.Set("Accept-Encoding", "identity") // keeps the reflection check meaningful
-	if a := r.Header.Get("Accept"); a != "" {
+	if a := r.Header.Get("Accept"); acceptValues[a] {
 		out.Header.Set("Accept", a)
 	}
 	if route.InjectHeader != "" {
@@ -393,7 +423,8 @@ func newProxy(cfg Config, out io.Writer) *Proxy {
 	if cfg.MaxRequests <= 0 {
 		cfg.MaxRequests = 2000
 	}
-	p := &Proxy{cfg: cfg, dnsCalls: map[string]int{}, requests: map[string]int{}, out: json.NewEncoder(out)}
+	p := &Proxy{cfg: cfg, dnsCalls: map[string]int{}, requests: map[string]int{}, out: json.NewEncoder(out),
+		timeout: 30 * time.Second}
 	p.tr = &http.Transport{
 		Proxy:              nil, // never inherit HTTP_PROXY from the operator's environment
 		DisableCompression: true,
@@ -401,6 +432,7 @@ func newProxy(cfg Config, out io.Writer) *Proxy {
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return p.dialHost(ctx, addr)
 		},
+		TLSHandshakeTimeout:    5 * time.Second,
 		ResponseHeaderTimeout:  15 * time.Second,
 		MaxResponseHeaderBytes: 32 << 10,
 	}
@@ -424,7 +456,14 @@ func (p *Proxy) listen(s *Session) error {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			slots <- struct{}{}
+			// Waiting here plus one upstream exchange stays below WriteTimeout.
+			select {
+			case slots <- struct{}{}:
+			case <-time.After(20 * time.Second):
+				p.audit(s.ID, "deny", "busy", r.Method, "no free slot")
+				http.Error(w, "egress-proxy: busy", http.StatusServiceUnavailable)
+				return
+			}
 			defer func() { <-slots }()
 			p.serve(s, w, r)
 		}),

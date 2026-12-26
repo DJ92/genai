@@ -5,6 +5,7 @@
 # The default location is not inside the checkout because gVisor drops privileges and then
 # needs to traverse to these files, which fails under a private directory such as /root.
 set -euo pipefail
+umask 022  # the guest is another user and has to reach these files
 
 HOME_DIR=${AGENT_SANDBOX_HOME:-/var/lib/agent-sandbox}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -28,13 +29,24 @@ fetch() { # url algorithm checksum output
   echo "$3  $4" | "sha$2sum" -c --quiet -
 }
 
-if [ ! -x "$HOME_DIR/gvisor/runsc" ]; then
+installed() { # directory checksums: true if it was built from exactly these pins
+  [ "$(cat "$HOME_DIR/$1.pins" 2>/dev/null)" = "$2" ] && [ -d "$HOME_DIR/$1" ]
+}
+
+install_dir() { # directory checksums: replace the old one, which the EXIT trap deletes
+  rm -f "$HOME_DIR/$1.pins"
+  if [ -d "$HOME_DIR/$1" ]; then mv "$HOME_DIR/$1" "$TMP/old-$1"; fi
+  mv "$TMP/$1" "$HOME_DIR/$1"
+  echo "$2" > "$HOME_DIR/$1.pins"
+}
+
+if ! installed gvisor "$GVISOR_SHA512"; then
   fetch "$GVISOR" 512 "$GVISOR_SHA512" "$TMP/gvisor.tar.bz2"
   mkdir "$TMP/gvisor" && tar xjf "$TMP/gvisor.tar.bz2" -C "$TMP/gvisor" --no-same-owner
-  mv "$TMP/gvisor" "$HOME_DIR/gvisor"
+  install_dir gvisor "$GVISOR_SHA512"
 fi
 
-if [ ! -d "$HOME_DIR/rootfs" ]; then
+if ! installed rootfs "$UBUNTU_SHA256 $NODE_SHA256"; then
   fetch "$UBUNTU" 256 "$UBUNTU_SHA256" "$TMP/ubuntu.tar.gz"
   fetch "$NODE" 256 "$NODE_SHA256" "$TMP/node.tar.xz"
   mkdir -p "$TMP/rootfs/usr/local/node"
@@ -42,7 +54,7 @@ if [ ! -d "$HOME_DIR/rootfs" ]; then
   tar xJf "$TMP/node.tar.xz" -C "$TMP/rootfs/usr/local/node" --strip-components=1 --no-same-owner
   mkdir -p "$TMP/rootfs/workspace" "$TMP/rootfs/run/agent" "$TMP/rootfs/opt/agent"
   chmod 0755 "$TMP/rootfs"
-  mv "$TMP/rootfs" "$HOME_DIR/rootfs"
+  install_dir rootfs "$UBUNTU_SHA256 $NODE_SHA256"
 fi
 
 echo "building Go binaries"

@@ -55,8 +55,11 @@ def _read_regular(dir_fd: int, name: str, limit: int) -> bytes:
         return f.read(limit)
 
 
-def read_tree(root: Path, skip=frozenset()) -> dict[str, bytes]:
-    """Read every regular file under root. Links, devices and odd names are refused."""
+def read_tree(root: Path, skip=frozenset(), executable: set[str] | None = None) -> dict[str, bytes]:
+    """Read every regular file under root. Links, devices and odd names are refused.
+
+    Paths with an executable bit are added to `executable`, if given.
+    """
     files: dict[str, bytes] = {}
 
     def walk(dir_fd: int, prefix: str, depth: int) -> None:
@@ -85,6 +88,8 @@ def read_tree(root: Path, skip=frozenset()) -> dict[str, bytes]:
                     os.close(fd)
             else:
                 files[path] = _read_regular(dir_fd, name, MAX_FILE)
+                if executable is not None and mode & 0o111:
+                    executable.add(path)
 
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
@@ -106,7 +111,7 @@ def _lines(data: bytes, path: str) -> list[str]:
     return [l + "\n" for l in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
 
 
-def file_diff(path: str, old: bytes | None, new: bytes | None) -> str:
+def file_diff(path: str, old: bytes | None, new: bytes | None, old_exec=False, new_exec=False) -> str:
     """Unified diff with one hunk. Linear time: difflib is quadratic on hostile input."""
     a, b = _lines(old or b"", path), _lines(new or b"", path)
     start = 0
@@ -121,10 +126,15 @@ def file_diff(path: str, old: bytes | None, new: bytes | None) -> str:
             + ["+" + l for l in b[start:len(b) - end]] + [" " + l for l in a[len(a) - end:len(a) - tail]])
     body = [l if l.endswith("\n") else l + "\n\\ No newline at end of file\n" for l in body]
     out = [f"diff --git a/{path} b/{path}\n"]
+    old_mode, new_mode = ("100755" if x else "100644" for x in (old_exec, new_exec))
     if old is None:
-        out.append("new file mode 100644\n")
-    if new is None:
-        out.append("deleted file mode 100644\n")
+        out.append(f"new file mode {new_mode}\n")
+    elif new is None:
+        out.append(f"deleted file mode {old_mode}\n")
+    elif old_mode != new_mode:
+        out.append(f"old mode {old_mode}\nnew mode {new_mode}\n")
+    if a == b:  # a mode change, or an empty file
+        return "".join(out)
     if a_part or b_part:
         out += [f"--- {'a/' + path if old is not None else '/dev/null'}\n",
                 f"+++ {'b/' + path if new is not None else '/dev/null'}\n",
@@ -144,7 +154,9 @@ def read_bundle(data: bytes) -> dict[str, bytes]:
                 if (count >= MAX_FILES or not name.isprintable() or "\\" in name or name in files
                         or any(p in ("", ".", "..") for p in parts)):
                     raise Refused("bundle_name", ascii(m.name[:200]))
-                if m.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
+                # A sparse member's size comes from its own headers, not from data in the tar. It
+                # can be far larger than the tar, or negative, which would undo the total below.
+                if m.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE) or m.issparse() or m.size < 0:
                     raise Refused("bundle_type", ascii(m.name[:200]))
                 if m.isdir():
                     continue
@@ -157,16 +169,20 @@ def read_bundle(data: bytes) -> dict[str, bytes]:
     return files
 
 
-def export(workspace: Path, base: dict[str, bytes]) -> Patch:
+def export(workspace: Path, base: dict[str, bytes], base_exec=frozenset()) -> Patch:
     """Compare the workspace with what the host put there, and apply the diff policy."""
-    now = read_tree(workspace, skip=SKIP)
-    changed = sorted(p for p in base.keys() | now.keys() if base.get(p) != now.get(p))
+    now_exec: set[str] = set()
+    now = read_tree(workspace, skip=SKIP, executable=now_exec)
+    # The PR may have these directories too. They are build output here, whoever made them.
+    base = {p: b for p, b in base.items() if "/" not in p or p.split("/")[0] not in SKIP}
+    changed = sorted(p for p in base.keys() | now.keys()
+                     if base.get(p) != now.get(p) or (p in base_exec) != (p in now_exec))
     for path in changed:
         if not policy.editable(path):
             raise Refused("diff_policy", f"{path!r} may not change")
     if len(changed) > MAX_CHANGED:
         raise Refused("diff_policy", "too many files changed")
-    text = "".join(file_diff(p, base.get(p), now.get(p)) for p in changed)
+    text = "".join(file_diff(p, base.get(p), now.get(p), p in base_exec, p in now_exec) for p in changed)
 
     bundle: dict[str, bytes] = {}
     root = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)

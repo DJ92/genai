@@ -36,8 +36,11 @@ class Decision:
 
 
 def editable(path: str) -> bool:
+    """Hidden files are refused at any depth: .git, .gitattributes, .npmrc and the like
+    configure tools that may later run on the host. git~1 is another name for .git on Windows."""
     p = PurePosixPath(path)
-    return (path.startswith(EDITABLE) and str(p) == path and ".." not in p.parts
+    return (not any(part.startswith(".") or part.lower().startswith("git~") for part in p.parts)
+            and path.startswith(EDITABLE) and str(p) == path
             and path.isprintable() and "\\" not in path)
 
 
@@ -45,6 +48,8 @@ def authorize_action(scope: Scope, action: str, args: dict, *, exported: bool) -
     def deny(rule, reason):
         return Decision(False, rule, reason)
 
+    if exported and action in ("run", "write_file"):
+        return deny("order", "the sandbox is gone once the workspace is exported")
     if action == "run":
         argv = args.get("argv")
         if set(args) != {"argv"} or not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):

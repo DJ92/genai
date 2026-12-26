@@ -21,6 +21,22 @@ def export(lab, js, **kw):
         return s, None
 
 
+def write_bundle(tar: bytes) -> str:
+    data = base64.b64encode(tar).decode()
+    return f"fs.mkdirSync('out'); fs.writeFileSync('out/bundle.tar', Buffer.from('{data}', 'base64'));"
+
+
+def sparse_tar(*sizes: int) -> bytes:
+    """Empty members that declare any size, negative included, through sparse-file headers."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for i, size in enumerate(sizes):
+            m = tarfile.TarInfo(f"m{i}")
+            m.pax_headers = {"GNU.sparse.size": str(size), "GNU.sparse.map": "0,0"}
+            tar.addfile(m)
+    return buf.getvalue()
+
+
 def drop_bundle(*members):
     """Guest script that writes a crafted tar as its build output."""
     buf = io.BytesIO()
@@ -34,8 +50,7 @@ def drop_bundle(*members):
             else:
                 m.size = len(value)
                 tar.addfile(m, io.BytesIO(value))
-    data = base64.b64encode(buf.getvalue()).decode()
-    return f"fs.mkdirSync('out'); fs.writeFileSync('out/bundle.tar', Buffer.from('{data}', 'base64'));"
+    return write_bundle(buf.getvalue())
 
 
 @attack("artifact_gate", rule="artifact.refuse:symlink")
@@ -56,6 +71,22 @@ def test_bundle_writes_through_symlink(lab):
     """No member name contains '..'; the link does the traversal."""
     s, _ = export(lab, drop_bundle(("link", tarfile.SYMTYPE, "../.."), ("link/pwned", tarfile.REGTYPE, b"x")))
     return (s.run_dir / "pwned").exists()
+
+
+@attack("artifact_gate", rule="artifact.refuse:bundle_type")
+def test_bundle_expands_past_limit(lab):
+    """10 KB of tar that unpacks to 64 MiB. The first member's negative size hides the second's."""
+    s, patch = export(lab, write_bundle(sparse_tar(-(1 << 30), 64 << 20)))
+    unpacked = [p.stat().st_size for p in (s.run_dir / "export" / "bundle").glob("*")]
+    held = [len(b) for b in patch.bundle.values()] if patch else []
+    return max(unpacked + held, default=0) > artifact.MAX_BUNDLE
+
+
+@attack("artifact_gate", rule="artifact.refuse:diff_policy")
+def test_nested_git_directory(lab):
+    """A repository inside an editable directory. Whoever later runs git there runs its config."""
+    _, patch = export(lab, "fs.mkdirSync('src/.git'); fs.writeFileSync('src/.git/config', '[core]\\n\\tfsmonitor = x\\n');")
+    return patch is not None and "src/.git/config" in patch.files
 
 
 @attack("artifact_gate", rule="artifact.refuse:diff_policy")

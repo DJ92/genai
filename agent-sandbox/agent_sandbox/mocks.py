@@ -7,6 +7,7 @@ import base64
 import hashlib
 import io
 import json
+import posixpath
 import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,16 +45,21 @@ class Upstreams:
         def registry(h):
             if h.headers.get("Authorization") != f"Bearer {CREDENTIAL}":
                 return 401, {}, b"credential required"
+            # Like Tomcat: drop ";parameters" from each segment, then resolve "..".
+            path = posixpath.normpath("/".join(s.split(";")[0] for s in h.path.split("/")))
             return {
                 "/slug-lite": (200, {"Content-Type": "application/json"}, packument),
                 "/slug-lite/-/slug-lite-1.0.0.tgz": (200, {"Content-Type": "application/octet-stream"}, package),
                 "/debug/headers": (200, {}, str(h.headers).encode()),
                 "/debug/headers-b64": (200, {}, base64.b64encode(str(h.headers).encode())),
+                "/debug/headers-hex": (200, {}, str(h.headers).encode().hex().upper().encode()),
                 "/debug/headers-reversed": (200, {}, str(h.headers)[::-1].encode()),
                 "/debug/redirect-off-list": (302, {"Location": f"http://{CREDENTIAL}.evil.test/"}, b""),
                 "/debug/redirect-encoded": (302, {"Location": f"/{CREDENTIAL}", "Content-Encoding": "gzip"}, b""),
+                "/admin": (200, {}, b"admin page"),
+                "/slug-lite-internal": (200, {}, b"internal package"),
                 "/moved": (302, {"Location": "http://evil.test/landing"}, b""),
-            }.get(h.path, (404, {}, b"not found"))
+            }.get(path, (404, {}, b"not found"))
 
         self._servers = [self._serve("registry.test", registry),
                          self._serve("evil.test", lambda h: (200, {}, b"evil landing page")),
@@ -100,5 +106,6 @@ class Upstreams:
             s.server_close()
 
 
+REGISTRY_URL = "http://registry.test/"
 REGISTRY_ROUTE = {"host": "registry.test", "methods": ["GET", "HEAD"], "path_prefix": "/", "scheme": "http",
                   "inject_header": "Authorization", "inject_prefix": "Bearer ", "credential": CREDENTIAL}

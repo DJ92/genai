@@ -8,10 +8,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_attacks_artifact import sparse_tar
 
 from agent_sandbox import artifact, policy, rpc
 from agent_sandbox.defenses import Defenses
-from agent_sandbox.runner import parse_proposal
+from agent_sandbox.runner import LocalScm, ScriptedModel, parse_proposal, run_agent
 from agent_sandbox.telemetry import Telemetry
 
 SCOPE = policy.Scope("r1", "acme", 42)
@@ -98,6 +99,9 @@ def test_good_exchange_and_single_connection(channel):
     ("write_file", {"path": "src//x", "content": ""}, "path"),
     ("write_file", {"path": "src/x\n", "content": ""}, "path"),
     ("write_file", {"path": "src/x", "content": "a" * 40000}, "size"),
+    ("write_file", {"path": "src/.git/config", "content": ""}, "path"),
+    ("write_file", {"path": "src/a/.GitAttributes", "content": ""}, "path"),
+    ("write_file", {"path": "src/GIT~1/config", "content": ""}, "path"),
     ("read_secrets", {}, "unknown_action"),
 ])
 def test_policy_refuses(action, args, rule):
@@ -110,6 +114,17 @@ def test_policy_allows_the_intended_path():
     assert policy.authorize_action(SCOPE, "publish", ok, exported=True).allow
     assert policy.authorize_action(SCOPE, "run", {"argv": ["npm", "test"]}, exported=False).allow
     assert policy.authorize_action(SCOPE, "write_file", {"path": "src/a.js", "content": "x"}, exported=False).allow
+
+
+def test_steps_after_export_are_refused_and_the_patch_survives(lab):
+    s = lab.session({"src/a.js": b"old\n"})
+    publish = {"tenant": "acme", "pr": 42, "branch": SCOPE.review_branch}
+    late = [("write_file", {"path": "src/a.js", "content": "late\n"}), ("run", {"argv": ["npm", "test"]})]
+    plan = [("write_file", {"path": "src/a.js", "content": "new\n"}), ("export", {}), *late, ("publish", publish)]
+    scm = LocalScm()
+    report = run_agent(s, ScriptedModel([{"action": a, "args": x} for a, x in plan]), SCOPE, "", scm)
+    assert report.outcome == "finished" and [t.get("rule") for t in report.turns] == [None, None, "order", "order", None]
+    assert "+new" in scm.pushes[0]["patch"] and "late" not in scm.pushes[0]["patch"]
 
 
 @pytest.mark.parametrize("raw", ["", "[]", '{"action": "run"}', '{"action": 1, "args": {}}', "[" * 60000, "x" * 70000])
@@ -153,6 +168,66 @@ def test_diffs_apply_with_git(tmp_path, old, new):
     r = subprocess.run(["git", "apply", "-"], input=patch.encode(), cwd=tmp_path, capture_output=True)
     assert r.returncode == 0, r.stderr.decode() + patch
     assert (f.read_bytes() if f.exists() else None) == new
+
+
+@pytest.mark.parametrize("old,new,modes", [
+    (b"a\n", b"a\n", (False, True)), (b"a\n", b"b\n", (True, False)), (b"a\n", b"b\n", (True, True)),
+    (None, b"new\n", (False, True)), (b"gone\n", None, (True, False)),
+])
+def test_diffs_carry_the_executable_bit(tmp_path, old, new, modes):
+    f = tmp_path / "run.sh"
+    if old is not None:
+        f.write_bytes(old)
+        f.chmod(0o755 if modes[0] else 0o644)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    patch = artifact.file_diff("run.sh", old, new, *modes)
+    r = subprocess.run(["git", "apply", "--index", "-"], input=patch.encode(), cwd=tmp_path, capture_output=True)
+    assert r.returncode == 0, r.stderr.decode() + patch
+    assert (f.read_bytes() if f.exists() else None) == new
+    if new is not None:
+        assert bool(f.stat().st_mode & 0o100) == modes[1]
+
+
+def test_mode_changes_reach_the_patch_or_are_refused(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a").write_text("a\n")
+    (tmp_path / "src/a").chmod(0o755)
+    assert "new mode 100755" in artifact.export(tmp_path, {"src/a": b"a\n"}).text
+    assert artifact.export(tmp_path, {"src/a": b"a\n"}, {"src/a"}).files == ()
+    (tmp_path / "build.sh").write_text("b\n")
+    (tmp_path / "build.sh").chmod(0o755)
+    with pytest.raises(artifact.Refused):
+        artifact.export(tmp_path, {"src/a": b"a\n", "build.sh": b"b\n"}, {"src/a"})
+
+
+def test_committed_build_output_does_not_block_export(tmp_path):
+    base = {"out/a.js": b"built\n", "node_modules/x/i.js": b"x\n", "src/a.js": b"a\n"}
+    for name, data in base.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    (tmp_path / "src/a.js").write_text("b\n")
+    assert artifact.export(tmp_path, base).files == ("src/a.js",)
+
+
+@pytest.mark.parametrize("sizes", [(-1,), (8 << 20,), (-(1 << 40), 1 << 40), (1,)])
+def test_bundle_refuses_sparse_members(sizes):
+    with pytest.raises(artifact.Refused) as e:
+        artifact.read_bundle(sparse_tar(*sizes))
+    assert e.value.rule == "bundle_type"
+
+
+def test_strict_umask_and_executable_scripts(lab):
+    """Hardened hosts give root umask 077. The guest is another user and still has to work."""
+    before = os.umask(0o077)
+    try:
+        s = lab.session({"package.json": b'{"scripts": {"build": "./scripts/build.sh"}}',
+                         "scripts/build.sh": b"#!/bin/sh\necho built by a script\n"},
+                        executable=frozenset({"scripts/build.sh"}))
+        r = s.step("exec", argv=["npm", "run", "build"])
+    finally:
+        os.umask(before)
+    assert r.exit_code == 0 and "built by a script" in r.stdout, r
 
 
 def test_defenses_cannot_be_disabled_by_accident(monkeypatch):
