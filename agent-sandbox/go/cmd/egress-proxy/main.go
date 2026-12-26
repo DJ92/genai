@@ -42,7 +42,7 @@ type Route struct {
 
 type Session struct {
 	ID     string  `json:"id"`
-	Socket string  `json:"socket"`
+	FD     int     `json:"fd"` // listening Unix socket, opened by the parent
 	Token  string  `json:"token"`
 	Routes []Route `json:"routes"`
 }
@@ -408,14 +408,13 @@ func newProxy(cfg Config, out io.Writer) *Proxy {
 }
 
 func (p *Proxy) listen(s *Session) error {
-	l, err := net.Listen("unix", s.Socket)
+	// Inherited, so this process needs no access to the directory the socket lives in.
+	f := os.NewFile(uintptr(s.FD), "egress.sock")
+	l, err := net.FileListener(f)
 	if err != nil {
 		return err
 	}
-	// The guest runs as another UID. The directory above is reachable by root only.
-	if err := os.Chmod(s.Socket, 0o666); err != nil {
-		return err
-	}
+	f.Close()
 	slots := make(chan struct{}, 16)
 	srv := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,

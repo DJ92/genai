@@ -21,6 +21,7 @@ HOST = {
     "disk": "workspace is a size-limited tmpfs",
     "deadline": "host-side time limit per step",
     "fresh_workspace": "each run gets a new workspace",
+    "proxy_user": "proxy runs as its own unprivileged user, one per run",
     "no_guest_credentials": "upstream credentials stay out of the guest",
     "export_after_stop": "workspace is read only when the sandbox is dead",
     "artifact_gate": "hardened workspace reader, bundle extractor and diff policy",

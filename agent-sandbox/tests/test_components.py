@@ -167,6 +167,26 @@ def test_normal_proxy_build_rejects_disable():
     assert r.returncode != 0 and "cannot disable" in r.stderr
 
 
+def test_running_proxy_is_unprivileged(lab):
+    """Look at the live process, not at the command that was meant to start it."""
+    a, b = lab.session(), lab.session()
+    status = [dict(l.split(":\t", 1) for l in Path(f"/proc/{s.proxy.pid}/status").read_text().splitlines() if ":\t" in l)
+              for s in (a, b)]
+    for st in status:
+        assert int(st["Uid"].split()[0]) >= 1_000_000 and st["NoNewPrivs"] == "1" and st["Groups"].strip() == ""
+        assert all(int(st[c], 16) == 0 for c in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
+    assert status[0]["Uid"] != status[1]["Uid"]
+    assert "Max open files            512" in Path(f"/proc/{a.proxy.pid}/limits").read_text()
+
+
+def test_proxy_uid_collision_is_avoided(lab, monkeypatch):
+    """The random choice lands on a live proxy's UID; the second proxy must get another."""
+    picks = iter([7, 7, 7, 8])
+    monkeypatch.setattr("agent_sandbox.session.secrets.randbelow", lambda n: next(picks))
+    uids = [Path(f"/proc/{lab.session().proxy.pid}").stat().st_uid for _ in range(2)]
+    assert uids == [1_000_007, 1_000_008]
+
+
 def test_readme_lists_every_attack_and_gap():
     here = Path(__file__).parent
     code = "".join(p.read_text() for p in here.glob("test_attacks_*.py")) + (here / "test_known_gaps.py").read_text()
