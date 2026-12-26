@@ -205,6 +205,7 @@ this one, so this policy is separate and refuses by default.
 ## Credit
 
 The overall arrangement (control plane, sandbox with two exits, external gates) follows a
-reference diagram of unknown origin. The diagram above, the design text and the code are
-original. If you recognize the source, please open an issue so it can be credited.
+reference diagram posted on X, page 1 of an 8-page set. Its author has not been identified.
+The diagram above, the design text and the code are original. If you recognize the source,
+please open an issue so it can be credited by name.
 
