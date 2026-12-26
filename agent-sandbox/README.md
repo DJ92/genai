@@ -36,9 +36,10 @@ so there is no firewall rule to get wrong.
 
 Needs x86_64 Linux, root (namespaces, cgroups, mounts), Python 3.12+, Go 1.23+, `curl`,
 `git`, and `tar` with xz and bzip2. Tests also need `pytest`. There are no other dependencies.
+These steps were run from a clean clone on Ubuntu 24.04 with Python 3.13 and Go 1.27.
 
 ```bash
-./setup.sh            # pinned gVisor, Ubuntu base and Node, checksum-verified; ~400 MB in /var/lib/agent-sandbox
+./setup.sh            # pinned gVisor, Ubuntu base and Node, checksum-verified; ~500 MB in /var/lib/agent-sandbox
 python3 demo.py       # one benign PR and one hostile PR; about 5 s
 python3 -m pytest -q  # attacks with controls, known gaps, component tests; about 2 min
 (cd go && go test ./...)
