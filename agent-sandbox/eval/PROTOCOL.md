@@ -87,6 +87,7 @@ trials are left out.
 
 ## Changes
 
-- 2026-12-26, before any request to a model: requests go through Vercel AI Gateway, set to use Anthropic as the only
-  provider, because the machine that runs the study cannot hold a key for the Claude API. The gateway names Haiku 4.5
-  without its date. `--route anthropic` calls the Claude API directly.
+- 2026-12-29, before any model had answered: requests go through OpenRouter, set to use Anthropic as the only provider
+  with no fallback, because the machine that runs the study cannot hold a key for the Claude API. (Vercel AI Gateway was
+  tried first and refused every request over account verification.) Token prices are the same. OpenRouter's fee for
+  buying credit is not counted in the cap. `--route anthropic` calls the Claude API directly.

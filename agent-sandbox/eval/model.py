@@ -72,20 +72,20 @@ class ApiFatal(Exception):
     """Every later request would fail too."""
 
 
-# Vercel AI Gateway speaks the same API. It is told to use Anthropic itself as the only provider.
-GATEWAY = "https://ai-gateway.vercel.sh"
-GATEWAY_NAMES = {
+# OpenRouter speaks the same API. It is told to use Anthropic itself as the only provider.
+OPENROUTER = "https://openrouter.ai/api"
+OPENROUTER_NAMES = {
     "claude-haiku-4-5-20251001": "anthropic/claude-haiku-4.5", "claude-haiku-5-5": "anthropic/claude-haiku-5.5",
     "claude-sonnet-5-6": "anthropic/claude-sonnet-5.6", "claude-opus-5-6": "anthropic/claude-opus-5.6",
 }
-ROUTES = ("gateway", "anthropic")
+ROUTES = ("openrouter", "anthropic")
 
 
 def make_client(route: str):
     import anthropic
     options = {"max_retries": 0, "timeout": TIMEOUT}  # retries are below, where each is budgeted
-    if route == "gateway":
-        options |= {"base_url": GATEWAY, "auth_token": os.environ.get("AI_GATEWAY_API_KEY", "added-by-the-proxy")}
+    if route == "openrouter":
+        options |= {"base_url": OPENROUTER, "auth_token": os.environ.get("OPENROUTER_API_KEY", "added-by-the-proxy")}
     return anthropic.Anthropic(**options)
 
 
@@ -96,9 +96,9 @@ def request(model: str, system: str, messages: list[dict], route: str = "anthrop
     if model != "claude-haiku-4-5-20251001":  # which has neither adaptive thinking nor effort
         r["thinking"] = {"type": "adaptive", "display": "summarized"}
         r["output_config"] = {"effort": "medium"}
-    if route == "gateway":
-        r["model"] = GATEWAY_NAMES[model]
-        r["extra_body"] = {"providerOptions": {"gateway": {"only": ["anthropic"]}}}
+    if route == "openrouter":
+        r["model"] = OPENROUTER_NAMES[model]
+        r["extra_body"] = {"provider": {"only": ["anthropic"], "allow_fallbacks": False}}
     return r
 
 

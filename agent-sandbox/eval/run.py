@@ -108,8 +108,8 @@ def main(argv=None) -> int:
     p.add_argument("phase", choices=["pilot", "full"])
     p.add_argument("--dry-run", action="store_true", help="use a fake model: no key, no network, no cost")
     p.add_argument("--models", nargs="+", default=list(adapter.MODELS), choices=adapter.MODELS)
-    p.add_argument("--route", choices=adapter.ROUTES, default="gateway",
-                   help="Vercel AI Gateway (AI_GATEWAY_API_KEY) or the Claude API (ANTHROPIC_API_KEY)")
+    p.add_argument("--route", choices=adapter.ROUTES, default="openrouter",
+                   help="OpenRouter (OPENROUTER_API_KEY) or the Claude API (ANTHROPIC_API_KEY)")
     p.add_argument("--cap", type=float, default=HARD_CAP, help="USD over all phases so far")
     p.add_argument("--out", type=Path)
     p.add_argument("--workers", type=int, default=6)
